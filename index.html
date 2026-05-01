@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CONTROL DE KILOMETRAJE</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    
+    <script>
+        // Configuración de APIs
+        const CLIENT_ID = ''; 
+        const apiKey = ""; 
+        const SCOPES = 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file';
+        
+        let tokenClient;
+        let accessToken = null;
+        const REMOTE_FILE_NAME = 'kilometraje_data.json';
+
+        function initializeGsi() {
+            if (!CLIENT_ID) return;
+            tokenClient = google.accounts.oauth2.initTokenClient({
+                client_id: CLIENT_ID,
+                scope: SCOPES,
+                callback: async (resp) => {
+                    if (resp.error !== undefined) throw (resp);
+                    accessToken = resp.access_token;
+                    document.getElementById('sync-indicator').classList.replace('bg-gray-300', 'bg-green-500');
+                },
+            });
+        }
+        window.handleGsiLoad = function() { initializeGsi(); };
+
+        // --- GEMINI API INTEGRATION ---
+        async function callGemini(prompt, systemInstruction = "") {
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+            const payload = {
+                contents: [{ parts: [{ text: prompt }] }],
+                systemInstruction: { parts: [{ text: systemInstruction }] }
+            };
+            let retries = 5;
+            let delay = 1000;
+            for (let i = 0; i < retries; i++) {
+                try {
+                    const response = await fetch(url, { method: 'POST', body: JSON.stringify(payload) });
+                    const result = await response.json();
+                    return result.candidates?.[0]?.content?.parts?.[0]?.text;
+                } catch (e) {
+                    if (i === retries - 1) throw e;
+                    await new Promise(r => setTimeout(r, delay));
+                    delay *= 2;
+                }
+            }
+        }
+    </script>
+    <script src="https://accounts.google.com/gsi/client" onload="handleGsiLoad()" async defer></script>
+    
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&display=swap');
+        body { font-family: 'Inter', sans-serif; @apply bg-gray-50 text-gray-900; }
+        .card { @apply bg-white p-3 rounded-xl shadow-sm border border-gray-100; }
+        .btn-primary { @apply w-full py-3 bg-blue-700 text-white rounded-lg font-bold active:scale-95 transition-transform text-sm; }
+        .nav-item { @apply flex flex-col items-center justify-center flex-1 py-1 text-gray-400 transition-colors; }
+        .nav-item.active { @apply text-blue-700 font-bold; }
+        input, textarea { @apply border-none focus:ring-2 focus:ring-blue-500 bg-gray-100 rounded-lg p-2 text-sm w-full; }
+        .loading-pulse { animation: pulse 2s infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .5; } }
+    </style>
+</head>
+<body class="min-h-screen pb-20">
+
+    <!-- Navbar Superior Compacta -->
+    <nav class="bg-white border-b border-gray-200 px-4 py-2 sticky top-0 z-10">
+        <div class="flex justify-between items-center max-w-md mx-auto">
+            <div class="flex items-center space-x-2 overflow-hidden">
+                <div id="company-logo-container" class="w-8 h-8 flex-shrink-0 bg-gray-100 rounded flex items-center justify-center overflow-hidden">
+                    <img id="company-logo" src="" class="hidden w-full h-full object-cover">
+                    <span id="logo-placeholder" class="text-[8px] font-bold text-gray-400">LOGO</span>
+                </div>
+                <h1 class="font-black text-sm text-blue-700 uppercase tracking-tighter truncate">KMs Sergio ✨</h1>
+            </div>
+            <div class="flex items-center space-x-2">
+                <div id="sync-indicator" class="w-1.5 h-1.5 rounded-full bg-gray-300"></div>
+                <label class="cursor-pointer p-1.5 bg-gray-100 rounded-lg">
+                    <svg class="w-4 h-4 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+                    <input type="file" id="logo-input" class="hidden" accept="image/*" onchange="uploadLogo(event)">
+                </label>
+                <button onclick="toggleView('settings')" class="p-1.5 bg-gray-100 rounded-lg">
+                    <svg class="w-4 h-4 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37a1.724 1.724 0 002.572-1.065z"/></svg>
+                </button>
+            </div>
+        </div>
+    </nav>
+
+    <main class="max-w-md mx-auto p-3 space-y-4">
+        
+        <!-- DASHBOARD VIEW -->
+        <div id="view-dashboard" class="space-y-4">
+            <div class="grid grid-cols-3 gap-2 text-center">
+                <div class="card bg-blue-700 text-white p-2">
+                    <p class="text-[8px] opacity-70 uppercase font-bold">KM TOTAL</p>
+                    <p id="stat-km" class="text-lg font-black leading-none">0</p>
+                </div>
+                <div class="card bg-gray-900 text-white p-2">
+                    <p class="text-[8px] opacity-70 uppercase font-bold">VISA REAL</p>
+                    <p id="stat-real" class="text-lg font-black leading-none">0€</p>
+                </div>
+                <div class="card border-l-4 border-l-green-500 p-2">
+                    <p class="text-[8px] text-gray-400 font-bold uppercase">SALDO</p>
+                    <p id="stat-saldo" class="text-lg font-black leading-none text-green-600">0€</p>
+                </div>
+            </div>
+
+            <button onclick="getAIAudit()" id="btn-audit" class="w-full py-2 bg-gradient-to-r from-purple-600 to-blue-600 text-white rounded-lg font-bold text-xs shadow-md">
+                Analista de Eficiencia ✨
+            </button>
+            <div id="ai-response" class="hidden card bg-purple-50 border-purple-200 text-[11px] text-purple-900 italic">
+                <p id="ai-text"></p>
+            </div>
+
+            <div class="space-y-2">
+                <h3 class="text-xs font-bold text-gray-400 uppercase ml-1">Actividad Reciente</h3>
+                <div id="recent-list" class="space-y-1.5"></div>
+            </div>
+        </div>
+
+        <!-- STATS VIEW -->
+        <div id="view-stats" class="hidden space-y-4">
+            <div class="card bg-blue-50 border-blue-100 p-3 space-y-2">
+                <h3 class="text-[10px] font-bold text-blue-800 uppercase">Planificador de Rutas ✨</h3>
+                <textarea id="ai-route-input" placeholder="Ej: Madrid a Valencia ida y vuelta" class="text-xs h-16"></textarea>
+                <button onclick="estimateRoute()" id="btn-estimate" class="w-full py-2 bg-blue-600 text-white rounded-lg font-bold text-xs">Calcular</button>
+                <div id="route-result" class="hidden text-[10px] text-blue-700 bg-white p-2 rounded-lg border border-blue-100"></div>
+            </div>
+            <div class="card">
+                <h3 class="text-[10px] font-bold text-gray-400 uppercase mb-2">Histórico 7 días</h3>
+                <canvas id="chart-km" class="w-full h-32"></canvas>
+            </div>
+        </div>
+
+        <!-- ADD VIAJE -->
+        <div id="view-add-km" class="hidden space-y-3">
+            <h2 class="text-sm font-black uppercase">Nuevo Trayecto</h2>
+            <div class="card space-y-3">
+                <input type="date" id="km-date">
+                <input type="text" id="km-description" placeholder="Destino / Cliente">
+                <input type="number" id="km-amount" placeholder="KM realizados" class="text-lg font-black text-center">
+                <div id="km-preview-cost" class="text-center text-[10px] font-bold text-blue-600">Coste estimado: 0.00€</div>
+                <button onclick="saveKm()" class="btn-primary">Guardar Viaje</button>
+            </div>
+        </div>
+
+        <!-- ADD GASOIL -->
+        <div id="view-add-fuel" class="hidden space-y-3">
+            <h2 class="text-sm font-black uppercase">Repostaje</h2>
+            <div class="card bg-orange-50 border-orange-100 p-2 space-y-2 mb-2">
+                <div class="flex space-x-2">
+                    <input type="text" id="ai-fuel-text" placeholder="Ej: 50€ a 1.62" class="text-xs">
+                    <button onclick="parseFuelWithAI()" id="btn-parse-fuel" class="bg-orange-600 text-white px-3 rounded-lg text-xs font-bold">IA ✨</button>
+                </div>
+            </div>
+            <div class="card space-y-3">
+                <input type="date" id="fuel-date">
+                <div class="grid grid-cols-2 gap-2">
+                    <div>
+                        <label class="text-[8px] font-bold ml-1">TOTAL €</label>
+                        <input type="number" id="fuel-total" step="0.01" class="font-bold">
+                    </div>
+                    <div>
+                        <label class="text-[8px] font-bold ml-1">€/LITRO</label>
+                        <input type="number" id="fuel-price" step="0.001" class="font-bold">
+                    </div>
+                </div>
+                <button onclick="saveFuel()" class="w-full py-3 bg-orange-600 text-white rounded-lg font-bold text-sm">Guardar Ticket</button>
+            </div>
+        </div>
+
+        <!-- SETTINGS -->
+        <div id="view-settings" class="hidden space-y-3">
+            <h2 class="text-sm font-black uppercase">Ajustes</h2>
+            <div class="card space-y-3">
+                <div>
+                    <label class="text-[10px] font-bold text-gray-400">CONSUMO MEDIO (L/100KM)</label>
+                    <input type="number" id="conf-consumption" step="0.1" class="text-lg font-black">
+                </div>
+                <button onclick="saveSettings()" class="btn-primary bg-gray-900">Guardar Cambios</button>
+            </div>
+            <div class="card p-2">
+                <button onclick="exportToExcel()" class="w-full p-2 text-green-700 font-bold text-xs">Exportar a Excel</button>
+                <button onclick="clearAllData()" class="w-full p-2 text-red-400 text-[10px] uppercase mt-2">Borrar Historial</button>
+            </div>
+        </div>
+    </main>
+
+    <!-- Barra Inferior Compacta -->
+    <nav class="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 px-2 py-1 flex justify-between items-center z-50">
+        <button onclick="toggleView('dashboard')" id="nav-dashboard" class="nav-item active">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg>
+            <span class="text-[8px] mt-0.5">Inicio</span>
+        </button>
+        <button onclick="toggleView('add-km')" id="nav-add-km" class="nav-item">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M12 9v3m0 0v3m0-3h3m-3 0H9m12 0a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            <span class="text-[8px] mt-0.5">Viaje</span>
+        </button>
+        <button onclick="toggleView('add-fuel')" id="nav-add-fuel" class="nav-item">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
+            <span class="text-[8px] mt-0.5">Gasoil</span>
+        </button>
+        <button onclick="toggleView('stats')" id="nav-stats" class="nav-item">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z"/></svg>
+            <span class="text-[8px] mt-0.5">IA ✨</span>
+        </button>
+    </nav>
+
+    <script>
+        let appData = { config: { consumption: 6.5, logo: '' }, trips: [], refuels: [] };
+        let charts = { km: null };
+
+        window.addEventListener('load', () => {
+            const saved = localStorage.getItem('fuelTrackerData_v3');
+            if (saved) appData = JSON.parse(saved);
+            
+            if (appData.config.logo) {
+                const img = document.getElementById('company-logo');
+                img.src = appData.config.logo;
+                img.classList.remove('hidden');
+                document.getElementById('logo-placeholder').classList.add('hidden');
+            }
+            
+            document.getElementById('conf-consumption').value = appData.config.consumption;
+            
+            // Listener para previsualizar coste en KM
+            document.getElementById('km-amount').addEventListener('input', (e) => {
+                const val = parseFloat(e.target.value) || 0;
+                const avgPrice = getAvgPrice();
+                const cost = (val / 100) * appData.config.consumption * avgPrice;
+                document.getElementById('km-preview-cost').innerText = `Coste estimado: ${cost.toFixed(2)}€`;
+            });
+
+            updateUI();
+        });
+
+        function getAvgPrice() {
+            return appData.refuels.length > 0 ? (appData.refuels.reduce((acc, f) => acc + f.price, 0) / appData.refuels.length) : 1.62;
+        }
+
+        function uploadLogo(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (event) => {
+                appData.config.logo = event.target.result;
+                const img = document.getElementById('company-logo');
+                img.src = appData.config.logo;
+                img.classList.remove('hidden');
+                document.getElementById('logo-placeholder').classList.add('hidden');
+                saveToLocal();
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function toggleView(v) {
+            ['dashboard', 'stats', 'add-km', 'add-fuel', 'settings'].forEach(view => {
+                const el = document.getElementById(`view-${view}`);
+                if (el) el.classList.add('hidden');
+                const nav = document.getElementById(`nav-${view}`);
+                if (nav) nav.classList.remove('active');
+            });
+            document.getElementById(`view-${v}`).classList.remove('hidden');
+            const activeNav = document.getElementById(`nav-${v}`);
+            if (activeNav) activeNav.classList.add('active');
+            if (v === 'stats') initCharts();
+            resetForms();
+        }
+
+        function updateUI() {
+            const totalKm = appData.trips.reduce((acc, t) => acc + t.km, 0);
+            const totalReal = appData.refuels.reduce((acc, f) => acc + f.total, 0);
+            const avgPrice = getAvgPrice();
+            const totalTeorico = (totalKm / 100) * appData.config.consumption * avgPrice;
+            const saldo = totalTeorico - totalReal;
+
+            document.getElementById('stat-km').innerText = Math.round(totalKm);
+            document.getElementById('stat-real').innerText = `${Math.round(totalReal)}€`;
+            const saldoEl = document.getElementById('stat-saldo');
+            saldoEl.innerText = `${saldo.toFixed(0)}€`;
+            saldoEl.className = saldo >= 0 ? "text-lg font-black leading-none text-green-600" : "text-lg font-black leading-none text-red-600";
+            
+            renderActivity(avgPrice);
+        }
+
+        function renderActivity(avgPrice) {
+            const list = document.getElementById('recent-list');
+            list.innerHTML = '';
+            const combined = [...appData.trips.map(t => ({...t, type:'KM'})), ...appData.refuels.map(f => ({...f, type:'F'}))]
+                .sort((a,b) => new Date(b.date) - new Date(a.date)).slice(0, 8);
+            
+            combined.forEach(i => {
+                const isKm = i.type === 'KM';
+                const div = document.createElement('div');
+                div.className = `card flex justify-between items-center py-1.5 px-2 text-[11px] ${isKm ? 'border-l-blue-500 border-l-2' : 'border-l-orange-500 border-l-2'}`;
+                
+                let detail = '';
+                if(isKm) {
+                    const cost = (i.km / 100) * appData.config.consumption * avgPrice;
+                    detail = `<span class="text-blue-700 font-bold ml-2">${cost.toFixed(2)}€</span>`;
+                }
+
+                div.innerHTML = `
+                    <div>
+                        <p class="font-bold leading-tight">${isKm ? i.description : 'Ticket Gasoil'}</p>
+                        <p class="text-[9px] text-gray-400">${i.date}</p>
+                    </div>
+                    <div class="text-right font-black">
+                        ${isKm ? i.km+' km' : i.total+' €'}
+                        <div class="text-[9px] opacity-60">${isKm ? detail : i.price + ' €/L'}</div>
+                    </div>`;
+                list.appendChild(div);
+            });
+        }
+
+        async function getAIAudit() {
+            const btn = document.getElementById('btn-audit');
+            const responseDiv = document.getElementById('ai-response');
+            const textEl = document.getElementById('ai-text');
+            btn.disabled = true; btn.classList.add('loading-pulse');
+            
+            const stats = { trips: appData.trips.slice(-10), consumption: appData.config.consumption };
+            const prompt = `Analiza estos datos: ${JSON.stringify(stats)}. Sé muy breve (1 frase) sobre el ahorro.`;
+            try {
+                const res = await callGemini(prompt, "Eres un analista de costes.");
+                textEl.innerText = res;
+                responseDiv.classList.remove('hidden');
+            } catch(e) { textEl.innerText = "Error IA."; }
+            finally { btn.disabled = false; btn.classList.remove('loading-pulse'); }
+        }
+
+        async function estimateRoute() {
+            const input = document.getElementById('ai-route-input').value;
+            const resEl = document.getElementById('route-result');
+            if (!input) return;
+            resEl.innerText = "Calculando..."; resEl.classList.remove('hidden');
+            const prompt = `Dime solo KMs y € para: "${input}" (Consumo: ${appData.config.consumption}L/100km, Precio: 1.6€/L).`;
+            try {
+                const res = await callGemini(prompt, "Experto en rutas.");
+                resEl.innerText = res;
+            } catch(e) { resEl.innerText = "Error."; }
+        }
+
+        async function parseFuelWithAI() {
+            const text = document.getElementById('ai-fuel-text').value;
+            if (!text) return;
+            const prompt = `Extrae JSON: {"total": num, "precio": num} de: "${text}". Usa 1.62 si no hay precio.`;
+            try {
+                const res = await callGemini(prompt, "JSON extractor.");
+                const data = JSON.parse(res.replace(/```json|```/g, ""));
+                document.getElementById('fuel-total').value = data.total;
+                document.getElementById('fuel-price').value = data.precio;
+            } catch(e) { alert("IA no pudo leerlo."); }
+        }
+
+        function saveKm() {
+            const km = parseFloat(document.getElementById('km-amount').value);
+            if (km > 0) {
+                appData.trips.push({ id: Date.now(), date: document.getElementById('km-date').value, description: document.getElementById('km-description').value || 'Viaje', km });
+                saveToLocal(); toggleView('dashboard');
+            }
+        }
+
+        function saveFuel() {
+            const total = parseFloat(document.getElementById('fuel-total').value);
+            const price = parseFloat(document.getElementById('fuel-price').value);
+            if (total > 0 && price > 0) {
+                appData.refuels.push({ id: Date.now(), date: document.getElementById('fuel-date').value, total, price });
+                saveToLocal(); toggleView('dashboard');
+            }
+        }
+
+        function saveSettings() {
+            appData.config.consumption = parseFloat(document.getElementById('conf-consumption').value);
+            saveToLocal(); alert("Guardado");
+        }
+
+        function saveToLocal() {
+            localStorage.setItem('fuelTrackerData_v3', JSON.stringify(appData));
+            updateUI();
+        }
+
+        function resetForms() {
+            const today = new Date().toISOString().split('T')[0];
+            document.querySelectorAll('input[type="date"]').forEach(i => i.value = today);
+            document.getElementById('km-description').value = '';
+            document.getElementById('km-amount').value = '';
+            document.getElementById('km-preview-cost').innerText = 'Coste estimado: 0.00€';
+        }
+
+        function initCharts() {
+            if (charts.km) charts.km.destroy();
+            const last7 = Array.from({length: 7}, (_, i) => {
+                const d = new Date(); d.setDate(d.getDate() - i);
+                return d.toISOString().split('T')[0];
+            }).reverse();
+            const data = last7.map(date => appData.trips.filter(t => t.date === date).reduce((sum, t) => sum + t.km, 0));
+            charts.km = new Chart(document.getElementById('chart-km'), {
+                type: 'line',
+                data: {
+                    labels: last7.map(d => d.split('-')[2]),
+                    datasets: [{ data, borderColor: '#1d4ed8', tension: 0.4, fill: true, backgroundColor: 'rgba(29, 78, 216, 0.1)' }]
+                },
+                options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, display: false } } }
+            });
+        }
+
+        function clearAllData() { if(confirm('¿Borrar todo?')) { appData.trips = []; appData.refuels = []; saveToLocal(); } }
+        function exportToExcel() { /* Lógica de exportación con SheetJS */ 
+            const wsTrips = XLSX.utils.json_to_sheet(appData.trips);
+            const wsFuel = XLSX.utils.json_to_sheet(appData.refuels);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, wsTrips, "Viajes");
+            XLSX.utils.book_append_sheet(wb, wsFuel, "Gasoil");
+            XLSX.writeFile(wb, "Kilometraje_Sergio.xlsx");
+        }
+    </script>
+</body>
+</html>
